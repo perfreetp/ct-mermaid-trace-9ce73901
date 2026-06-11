@@ -23,6 +23,7 @@ from ..core.context import LogContext
 from ..core.decorators import get_flow_logger
 from ..core.config import config
 from ..core.sanitizer import data_masker
+from ..handlers.per_trace_handler import trace_registry
 
 # Conditional imports to support optional FastAPI dependency
 if TYPE_CHECKING:
@@ -209,63 +210,74 @@ class MermaidTraceMiddleware(BaseHTTPMiddleware):
         # 3. Context Setup and Request Processing
         # ----------------------------------------------------------------------
 
-        # Initialize the LogContext for this async task.
-        async with LogContext.ascope(
-            {"participant": self.app_name, "trace_id": trace_id, "is_sampled": True}
-        ):
-            start_time = time.time()
-            try:
-                # Process the request by calling the next item in the middleware chain.
-                response = await call_next(request)
+        # Per-trace isolation lifecycle (no-op unless explicitly enabled via
+        # configure_flow(per_trace=True)). Counting happens only on this sampled
+        # path, so sampling behavior is unchanged. The finally guarantees the
+        # request's diagram is finalized even when the handler raises.
+        registry_active = trace_registry.enabled
+        if registry_active:
+            trace_registry.enter(trace_id)
+        try:
+            # Initialize the LogContext for this async task.
+            async with LogContext.ascope(
+                {"participant": self.app_name, "trace_id": trace_id, "is_sampled": True}
+            ):
+                start_time = time.time()
+                try:
+                    # Process the request by calling the next item in the middleware chain.
+                    response = await call_next(request)
 
-                # ------------------------------------------------------------------
-                # 4. Log Success Response (App -> Source)
-                # ------------------------------------------------------------------
+                    # ------------------------------------------------------------------
+                    # 4. Log Success Response (App -> Source)
+                    # ------------------------------------------------------------------
 
-                # Calculate execution time for performance insights.
-                duration = (time.time() - start_time) * 1000
+                    # Calculate execution time for performance insights.
+                    duration = (time.time() - start_time) * 1000
 
-                # Create the 'Return' event (dashed line back to caller).
-                resp_event = FlowEvent(
-                    source=self.app_name,
-                    target=source,
-                    action=action,
-                    message="Return",
-                    is_return=True,
-                    result=f"{response.status_code} ({duration:.1f}ms)",
-                    trace_id=trace_id,
-                )
-                logger.info(
-                    f"{self.app_name}->{source}: Return",
-                    extra={"flow_event": resp_event},
-                )
-                return response
+                    # Create the 'Return' event (dashed line back to caller).
+                    resp_event = FlowEvent(
+                        source=self.app_name,
+                        target=source,
+                        action=action,
+                        message="Return",
+                        is_return=True,
+                        result=f"{response.status_code} ({duration:.1f}ms)",
+                        trace_id=trace_id,
+                    )
+                    logger.info(
+                        f"{self.app_name}->{source}: Return",
+                        extra={"flow_event": resp_event},
+                    )
+                    return response
 
-            except Exception as e:
-                # ------------------------------------------------------------------
-                # 5. Log Error Response (App --x Source)
-                # ------------------------------------------------------------------
+                except Exception as e:
+                    # ------------------------------------------------------------------
+                    # 5. Log Error Response (App --x Source)
+                    # ------------------------------------------------------------------
 
-                # Capture full stack trace for the error.
-                stack_trace = "".join(
-                    traceback.format_exception(type(e), e, e.__traceback__)
-                )
+                    # Capture full stack trace for the error.
+                    stack_trace = "".join(
+                        traceback.format_exception(type(e), e, e.__traceback__)
+                    )
 
-                # If an unhandled exception occurs, log it as an error event.
-                err_event = FlowEvent(
-                    source=self.app_name,
-                    target=source,
-                    action=action,
-                    message=str(e),
-                    is_return=True,
-                    is_error=True,
-                    error_message=str(e),
-                    stack_trace=stack_trace,
-                    trace_id=trace_id,
-                )
-                logger.error(
-                    f"{self.app_name}-x{source}: Error", extra={"flow_event": err_event}
-                )
+                    # If an unhandled exception occurs, log it as an error event.
+                    err_event = FlowEvent(
+                        source=self.app_name,
+                        target=source,
+                        action=action,
+                        message=str(e),
+                        is_return=True,
+                        is_error=True,
+                        error_message=str(e),
+                        stack_trace=stack_trace,
+                        trace_id=trace_id,
+                    )
+                    logger.error(
+                        f"{self.app_name}-x{source}: Error", extra={"flow_event": err_event}
+                    )
 
-                # Re-raise the exception so FastAPI's exception handlers can take over.
-                raise
+                    # Re-raise the exception so FastAPI's exception handlers can take over.
+                    raise
+        finally:
+            if registry_active:
+                trace_registry.exit(trace_id)

@@ -57,6 +57,7 @@ from .events import FlowEvent
 from .context import LogContext
 from .config import config
 from .sanitizer import data_masker
+from ..handlers.per_trace_handler import trace_registry
 
 # Logger name for flow events - used to isolate tracing logs from other application logs.
 # This specific name is often used to configure a separate file handler in logging configs.
@@ -629,53 +630,65 @@ def _create_decorator(
 
         logger = get_flow_logger()
 
-        # Mask sensitive positional args based on parameter names
-        # We need a copy of args since tuple is immutable
-        safe_args = list(args)
-        if (
-            config_obj.capture_args is not False
-        ):  # Only check if not explicitly disabled
-            for i, arg in enumerate(args):
-                if i < len(param_names):
-                    p_name = param_names[i]
-                    if data_masker._is_sensitive(p_name):
-                        safe_args[i] = config.mask_value
+        # Per-trace isolation lifecycle. A single boolean check when disabled
+        # (zero overhead on the default path). Counting happens only on the
+        # sampled path below, so sampling behavior is unchanged.
+        registry_active = trace_registry.enabled
+        if registry_active:
+            trace_registry.enter(trace_id)
+        try:
+            # Mask sensitive positional args based on parameter names
+            # We need a copy of args since tuple is immutable
+            safe_args = list(args)
+            if (
+                config_obj.capture_args is not False
+            ):  # Only check if not explicitly disabled
+                for i, arg in enumerate(args):
+                    if i < len(param_names):
+                        p_name = param_names[i]
+                        if data_masker._is_sensitive(p_name):
+                            safe_args[i] = config.mask_value
 
-        # Format arguments for the diagram arrow label
-        params_str = _format_args(tuple(safe_args), kwargs, config_obj)
+            # Format arguments for the diagram arrow label
+            params_str = _format_args(tuple(safe_args), kwargs, config_obj)
 
-        # 2. Log Request (Start of function)
-        # Emits the "Call" arrow (Source -> Target)
-        _log_interaction(logger, meta, params_str)
+            # 2. Log Request (Start of function)
+            # Emits the "Call" arrow (Source -> Target)
+            _log_interaction(logger, meta, params_str)
 
-        # 3. Execute with New Context
-        # We push 'current_target' as the NEW 'participant' (source) for any internal calls made by this function.
-        # This builds the chain: A calls B (A->B), then B calls C (B->C).
-        with LogContext.scope(
-            {"participant": current_target, "trace_id": trace_id, "is_sampled": True}
-        ):
-            try:
-                # Execute the actual user function
-                result = func(*args, **kwargs)
+            # 3. Execute with New Context
+            # We push 'current_target' as the NEW 'participant' (source) for any internal calls made by this function.
+            # This builds the chain: A calls B (A->B), then B calls C (B->C).
+            with LogContext.scope(
+                {"participant": current_target, "trace_id": trace_id, "is_sampled": True}
+            ):
+                try:
+                    # Execute the actual user function
+                    result = func(*args, **kwargs)
 
-                # 4. Log Success Return
-                # Emits the "Return" arrow (Target --> Source)
-                _log_return(
-                    logger,
-                    current_source,
-                    current_target,
-                    action,
-                    result,
-                    trace_id,
-                    config_obj,
-                )
-                return result
-            except Exception as e:
-                # 5. Log Error Return
-                # Emits the "Error" arrow (Target -x Source)
-                _log_error(logger, meta, e)
-                # Re-raise the exception so program flow isn't altered
-                raise
+                    # 4. Log Success Return
+                    # Emits the "Return" arrow (Target --> Source)
+                    _log_return(
+                        logger,
+                        current_source,
+                        current_target,
+                        action,
+                        result,
+                        trace_id,
+                        config_obj,
+                    )
+                    return result
+                except Exception as e:
+                    # 5. Log Error Return
+                    # Emits the "Error" arrow (Target -x Source)
+                    _log_error(logger, meta, e)
+                    # Re-raise the exception so program flow isn't altered
+                    raise
+        finally:
+            # Always balance enter() so the trace's diagram is finalized even on
+            # error and the reference count cannot leak.
+            if registry_active:
+                trace_registry.exit(trace_id)
 
     @functools.wraps(func)
     async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -718,45 +731,53 @@ def _create_decorator(
 
         logger = get_flow_logger()
 
-        # Mask sensitive positional args
-        safe_args = list(args)
-        if config_obj.capture_args is not False:
-            for i, arg in enumerate(args):
-                if i < len(param_names):
-                    p_name = param_names[i]
-                    if data_masker._is_sensitive(p_name):
-                        safe_args[i] = config.mask_value
+        # Per-trace isolation lifecycle (see sync wrapper). No-op unless enabled.
+        registry_active = trace_registry.enabled
+        if registry_active:
+            trace_registry.enter(trace_id)
+        try:
+            # Mask sensitive positional args
+            safe_args = list(args)
+            if config_obj.capture_args is not False:
+                for i, arg in enumerate(args):
+                    if i < len(param_names):
+                        p_name = param_names[i]
+                        if data_masker._is_sensitive(p_name):
+                            safe_args[i] = config.mask_value
 
-        params_str = _format_args(tuple(safe_args), kwargs, config_obj)
+            params_str = _format_args(tuple(safe_args), kwargs, config_obj)
 
-        # 2. Log Request
-        _log_interaction(logger, meta, params_str)
+            # 2. Log Request
+            _log_interaction(logger, meta, params_str)
 
-        # 3. Execute with New Context using 'ascope'
-        # Crucial difference for Async: We use `ascope` (async scope) which uses contextvars.
-        # This ensures the context is preserved across `await` points where the event loop might switch tasks.
-        async with LogContext.ascope(
-            {"participant": current_target, "trace_id": trace_id, "is_sampled": True}
-        ):
-            try:
-                # Await the actual user coroutine
-                result = await func(*args, **kwargs)
+            # 3. Execute with New Context using 'ascope'
+            # Crucial difference for Async: We use `ascope` (async scope) which uses contextvars.
+            # This ensures the context is preserved across `await` points where the event loop might switch tasks.
+            async with LogContext.ascope(
+                {"participant": current_target, "trace_id": trace_id, "is_sampled": True}
+            ):
+                try:
+                    # Await the actual user coroutine
+                    result = await func(*args, **kwargs)
 
-                # 4. Log Success Return
-                _log_return(
-                    logger,
-                    current_source,
-                    current_target,
-                    action,
-                    result,
-                    trace_id,
-                    config_obj,
-                )
-                return result
-            except Exception as e:
-                # 5. Log Error Return
-                _log_error(logger, meta, e)
-                raise
+                    # 4. Log Success Return
+                    _log_return(
+                        logger,
+                        current_source,
+                        current_target,
+                        action,
+                        result,
+                        trace_id,
+                        config_obj,
+                    )
+                    return result
+                except Exception as e:
+                    # 5. Log Error Return
+                    _log_error(logger, meta, e)
+                    raise
+        finally:
+            if registry_active:
+                trace_registry.exit(trace_id)
 
     # Detect if the wrapped function is a coroutine (async def)
     if inspect.iscoroutinefunction(func):

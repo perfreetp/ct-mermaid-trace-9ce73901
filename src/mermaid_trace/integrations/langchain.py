@@ -36,6 +36,18 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
 
     This handler intercepts LangChain events (Chain, LLM, Tool, Agent) and logs them as
     FlowEvents, which are then processed by MermaidTrace to generate diagrams.
+
+    Known limitations (out of scope; see plan / follow-ups):
+        * **Cross-thread trace_id**: LLM SDKs often invoke callbacks on a worker
+          thread where ``contextvars`` do not propagate, so ``LogContext.get("trace_id")``
+          falls back to a fresh UUID. With per-trace isolation enabled the callback
+          then lands in its own ``<uuid>.mmd`` instead of joining the originating
+          request's diagram. This still prevents cross-talk *into another request*.
+          A fix would capture the originating trace_id at handler construction (or in
+          each ``on_*_start``) and stamp it onto every emitted FlowEvent.
+        * **Shared ``_participant_stack``**: it is a single instance attribute, so a
+          handler reused across concurrent chains can interleave its stack. A fix
+          would key the stack by ``run_id``/``parent_run_id``.
     """
 
     def __init__(self, host_name: str = "LangChain"):
@@ -55,7 +67,15 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         self._participant_stack: List[str] = []
 
     def _get_current_source(self) -> str:
-        """Get the current source participant from stack or context."""
+        """Get the current source participant from stack or context.
+
+        NOTE (known bug, intentionally left unchanged to avoid breaking the
+        existing langchain tests): the context lookup uses the key
+        ``"current_participant"`` here, but the decorators/middleware write the
+        active participant under ``"participant"`` (see decorators.py /
+        fastapi.py). The keys do not match, so this falls back to ``host_name``
+        even when a participant is set in the surrounding context.
+        """
         if self._participant_stack:
             return self._participant_stack[-1]
         return str(LogContext.get("current_participant", self.host_name))

@@ -34,6 +34,7 @@ from .handlers.mermaid_handler import (
     TimedRotatingMermaidFileHandler,
 )
 from .handlers.async_handler import AsyncMermaidHandler
+from .handlers.per_trace_handler import PerTraceMermaidHandler, trace_registry
 from .core.events import Event, FlowEvent
 from .core.context import LogContext
 from .core.formatter import BaseFormatter, MermaidFormatter
@@ -48,6 +49,8 @@ __all__ = [
     "RotatingMermaidFileHandler",
     "TimedRotatingMermaidFileHandler",
     "AsyncMermaidHandler",
+    "PerTraceMermaidHandler",
+    "trace_registry",
     "Event",
     "FlowEvent",
     "LogContext",
@@ -64,6 +67,7 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import List, Optional, Dict, Any
 
 import logging
+import os
 
 
 def configure_flow(
@@ -75,6 +79,8 @@ def configure_flow(
     level: int = logging.INFO,
     config_overrides: Optional[Dict[str, Any]] = None,
     queue_size: Optional[int] = None,
+    per_trace: bool = False,
+    per_trace_dir: Optional[str] = None,
 ) -> logging.Logger:  # noqa: PLR0913
     """
     Configures the flow logger to output to a Mermaid file.
@@ -103,6 +109,13 @@ def configure_flow(
         config_overrides (Dict[str, Any], optional): Dictionary to override default configuration settings.
                                                      Keys should match MermaidConfig attributes.
         queue_size (int, optional): Size of the async queue. If provided, overrides config.queue_size.
+        per_trace (bool): If True, enable per-trace isolation: each distinct trace_id is
+                          rendered to its own complete ``<trace_id>.mmd`` file via atomic writes,
+                          so concurrent requests never cross-talk and the preview never reads a
+                          half-written diagram. Defaults to False (single-file behavior unchanged).
+                          To disable again after enabling, call ``trace_registry.reset()``.
+        per_trace_dir (str, optional): Output directory for per-trace files. Defaults to the
+                          directory of ``output_file``. Only used when ``per_trace`` is True.
 
     Returns:
         logging.Logger: The configured logger instance used for flow tracing.
@@ -124,18 +137,28 @@ def configure_flow(
         logger.handlers.clear()
 
     # Determine the target handlers
-    target_handlers = []
+    target_handlers: List[logging.Handler] = []
 
     if handlers:
-        # Use user-provided handlers if available
-        target_handlers = handlers
-    else:
-        # Create default Mermaid handler
-        # This handler knows how to write the Mermaid header and format events
+        # Use user-provided handlers if available (copied so we can safely append below)
+        target_handlers = list(handlers)
+    elif not per_trace:
+        # Create default single-file Mermaid handler (overview diagram).
+        # This handler knows how to write the Mermaid header and format events.
+        # Skipped when per_trace is on: per Q3 the single-file overview is itself
+        # a source of cross-talk under concurrency, so isolated mode does not write it.
         mode = "w" if overwrite else "a"
         handler = MermaidFileHandler(output_file, mode=mode)
         handler.setFormatter(MermaidFormatter())
         target_handlers = [handler]
+
+    # Per-trace isolation mode (explicit opt-in). Each trace_id gets its own
+    # complete .mmd file with atomic writes. The default single-file/rotating
+    # path above is left 100% untouched when per_trace is False.
+    if per_trace:
+        out_dir = per_trace_dir or (os.path.dirname(os.path.abspath(output_file)) or ".")
+        trace_registry.configure(out_dir)
+        target_handlers.append(PerTraceMermaidHandler())
 
     if async_mode:
         # Determine queue size

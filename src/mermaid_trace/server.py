@@ -491,7 +491,18 @@ async def get_file_content(name: str) -> dict[str, str]:
     if not target_file.exists() or not str(target_file).endswith(".mmd"):
         raise HTTPException(status_code=404, detail="File not found")
 
-    return {"content": target_file.read_text(encoding="utf-8")}
+    # Guard against reading a half-written file.
+    # Diagram files are appended to line-by-line (each completed line ends with
+    # the handler's "\n" terminator). If the preview reads while a write is in
+    # progress, the final line may be truncated mid-syntax, which makes Mermaid
+    # report a parse error (and "refreshing a few times" appears to fix it).
+    # We therefore return content only up to the last newline, dropping any
+    # trailing partial line. This is safe for all modes (single-file, rotating,
+    # and per-trace) and never discards a fully-written line.
+    raw = target_file.read_text(encoding="utf-8")
+    last_newline = raw.rfind("\n")
+    content = raw[: last_newline + 1] if last_newline != -1 else ""
+    return {"content": content}
 
 
 @app.get("/events")
