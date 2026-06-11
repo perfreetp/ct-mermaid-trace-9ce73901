@@ -1,0 +1,8 @@
+sequenceDiagram
+    title Log Flow
+    autonumber
+
+Orchestrator_4->>test_concurrent_isolation: Sync Step('step_4')
+test_concurrent_isolation-->>Orchestrator_4: Return: 'sync_step_4'
+Orchestrator_4->>test_concurrent_isolation: Async Step('step_4')
+test_concurrent_isolation-->>Orchestrator_4: Return: 'async_step_4'

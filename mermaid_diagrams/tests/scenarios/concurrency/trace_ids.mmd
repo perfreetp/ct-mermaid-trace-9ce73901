@@ -2,5 +2,13 @@ sequenceDiagram
     title Log Flow
     autonumber
 
-ServiceA->>test_concurrency: Get Trace Id (x5)
-test_concurrency-->>ServiceA: Return: 'trace-0' (x5)
+ServiceA->>test_concurrency: Get Trace Id
+test_concurrency-->>ServiceA: Return: 'trace-0'
+ServiceA->>test_concurrency: Get Trace Id
+test_concurrency-->>ServiceA: Return: 'trace-1'
+ServiceA->>test_concurrency: Get Trace Id
+test_concurrency-->>ServiceA: Return: 'trace-2'
+ServiceA->>test_concurrency: Get Trace Id
+test_concurrency-->>ServiceA: Return: 'trace-3'
+ServiceA->>test_concurrency: Get Trace Id
+test_concurrency-->>ServiceA: Return: 'trace-4'

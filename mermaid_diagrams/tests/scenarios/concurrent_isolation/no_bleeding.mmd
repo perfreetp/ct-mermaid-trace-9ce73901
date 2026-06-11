@@ -1,0 +1,14 @@
+sequenceDiagram
+    title Log Flow
+    autonumber
+
+Task0->>test_concurrent_isolation: Repeated Call('Task0') (x20)
+test_concurrent_isolation-->>Task0: Return: 'done_Task0' (x20)
+Task1->>test_concurrent_isolation: Repeated Call('Task1') (x20)
+test_concurrent_isolation-->>Task1: Return: 'done_Task1' (x20)
+Task2->>test_concurrent_isolation: Repeated Call('Task2') (x20)
+test_concurrent_isolation-->>Task2: Return: 'done_Task2' (x20)
+Task3->>test_concurrent_isolation: Repeated Call('Task3') (x20)
+test_concurrent_isolation-->>Task3: Return: 'done_Task3' (x20)
+Task4->>test_concurrent_isolation: Repeated Call('Task4') (x20)
+test_concurrent_isolation-->>Task4: Return: 'done_Task4' (x20)

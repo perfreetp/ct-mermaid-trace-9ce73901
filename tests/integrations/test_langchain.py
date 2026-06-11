@@ -34,8 +34,9 @@ def test_on_chain_events():
 
         # Chain Start
         handler.on_chain_start({"name": "MyChain"}, {"input": "val"})
-        assert len(handler._participant_stack) == 1
-        assert handler._participant_stack[0] == "MyChain"
+        stack = handler._get_stack(None)
+        assert len(stack) == 1
+        assert stack[0] == "MyChain"
 
         event = handler.logger.info.call_args[1]["extra"]["flow_event"]
         assert isinstance(event, FlowEvent)
@@ -45,7 +46,7 @@ def test_on_chain_events():
 
         # Chain End
         handler.on_chain_end({"output": "res"})
-        assert len(handler._participant_stack) == 0
+        assert len(handler._get_stack(None)) == 0
 
         event = handler.logger.info.call_args[1]["extra"]["flow_event"]
         assert event.source == "MyChain"
@@ -87,11 +88,11 @@ def test_on_tool_events():
 
         # Tool Start
         handler.on_tool_start({"name": "SearchTool"}, "query")
-        assert handler._participant_stack[-1] == "SearchTool"
+        assert handler._get_stack(None)[-1] == "SearchTool"
 
         # Tool End
         handler.on_tool_end("result")
-        assert len(handler._participant_stack) == 0
+        assert len(handler._get_stack(None)) == 0
 
 
 def test_error_handling():
@@ -104,9 +105,9 @@ def test_error_handling():
         handler.logger = MagicMock()
 
         # Chain Error
-        handler._participant_stack = ["FaultyChain"]
+        handler._participant_stacks["__default__"] = ["FaultyChain"]
         handler.on_chain_error(ValueError("bad value"))
-        assert len(handler._participant_stack) == 0
+        assert len(handler._get_stack(None)) == 0
 
         event = handler.logger.info.call_args[1]["extra"]["flow_event"]
         assert event.is_error is True
@@ -124,7 +125,7 @@ def test_on_retriever_events():
 
         # Retriever Start
         handler.on_retriever_start({"name": "MyRetriever"}, "search query")
-        assert handler._participant_stack[-1] == "MyRetriever"
+        assert handler._get_stack(None)[-1] == "MyRetriever"
         event = handler.logger.info.call_args[1]["extra"]["flow_event"]
         assert event.target == "MyRetriever"
         assert "search query" in event.message
@@ -133,7 +134,7 @@ def test_on_retriever_events():
         handler.on_retriever_end(
             [MagicMock(page_content="doc1"), MagicMock(page_content="doc2")]
         )
-        assert len(handler._participant_stack) == 0
+        assert len(handler._get_stack(None)) == 0
         event = handler.logger.info.call_args[1]["extra"]["flow_event"]
         assert event.source == "MyRetriever"
         assert "Retrieved 2 docs" in event.message
@@ -149,7 +150,7 @@ def test_on_chat_model_start():
         handler.logger = MagicMock()
 
         handler.on_chat_model_start({"name": "GPT-4"}, [[MagicMock(content="hello")]])
-        assert handler._participant_stack[-1] == "GPT-4"
+        assert handler._get_stack(None)[-1] == "GPT-4"
         event = handler.logger.info.call_args[1]["extra"]["flow_event"]
         assert event.target == "GPT-4"
 
@@ -163,9 +164,9 @@ def test_llm_error():
         handler = MermaidTraceCallbackHandler()
         handler.logger = MagicMock()
 
-        handler._participant_stack = ["LLM"]
+        handler._participant_stacks["__default__"] = ["LLM"]
         handler.on_llm_error(RuntimeError("LLM failed"))
-        assert len(handler._participant_stack) == 0
+        assert len(handler._get_stack(None)) == 0
         event = handler.logger.info.call_args[1]["extra"]["flow_event"]
         assert event.is_error is True
         assert "RuntimeError" in event.message

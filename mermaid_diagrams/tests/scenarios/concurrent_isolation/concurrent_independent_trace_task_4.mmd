@@ -1,0 +1,8 @@
+sequenceDiagram
+    title Log Flow
+    autonumber
+
+Client_4->>test_concurrent_isolation: Nested Call('task_4')
+test_concurrent_isolation-->>Client_4: Return: 'nested_task_4'
+Client_4->>test_concurrent_isolation: Process Request('task_4', 0.01)
+test_concurrent_isolation-->>Client_4: Return: 'task_4_result'

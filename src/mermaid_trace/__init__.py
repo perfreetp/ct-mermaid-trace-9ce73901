@@ -32,6 +32,7 @@ from .handlers.mermaid_handler import (
     MermaidFileHandler,
     RotatingMermaidFileHandler,
     TimedRotatingMermaidFileHandler,
+    PerTraceFileHandler,
 )
 from .handlers.async_handler import AsyncMermaidHandler
 from .core.events import Event, FlowEvent
@@ -47,6 +48,7 @@ __all__ = [
     "MermaidFileHandler",
     "RotatingMermaidFileHandler",
     "TimedRotatingMermaidFileHandler",
+    "PerTraceFileHandler",
     "AsyncMermaidHandler",
     "Event",
     "FlowEvent",
@@ -75,6 +77,7 @@ def configure_flow(
     level: int = logging.INFO,
     config_overrides: Optional[Dict[str, Any]] = None,
     queue_size: Optional[int] = None,
+    per_trace: bool = False,
 ) -> logging.Logger:  # noqa: PLR0913
     """
     Configures the flow logger to output to a Mermaid file.
@@ -87,6 +90,7 @@ def configure_flow(
         output_file (str): The absolute or relative path to the output .mmd file.
                            Defaults to "flow.mmd" in the current directory.
                            If the file does not exist, it will be created with the correct header.
+                           When per_trace=True, this is used as the base path for per-trace files.
         handlers (List[logging.Handler], optional): A list of custom logging handlers.
                                                     If provided, 'output_file' is ignored unless
                                                     you explicitly include a MermaidFileHandler.
@@ -103,6 +107,11 @@ def configure_flow(
         config_overrides (Dict[str, Any], optional): Dictionary to override default configuration settings.
                                                      Keys should match MermaidConfig attributes.
         queue_size (int, optional): Size of the async queue. If provided, overrides config.queue_size.
+        per_trace (bool): If True, routes each trace_id to its own .mmd file
+                          (``<base_path>_<trace_id>.mmd``). Files are written atomically
+                          (temp file + rename) so the preview server never reads half-written content.
+                          Recommended for high-concurrency APIs where multiple requests
+                          are traced simultaneously. Defaults to False (single-file mode).
 
     Returns:
         logging.Logger: The configured logger instance used for flow tracing.
@@ -129,8 +138,13 @@ def configure_flow(
     if handlers:
         # Use user-provided handlers if available
         target_handlers = handlers
+    elif per_trace:
+        # Per-trace mode: each trace_id gets its own .mmd file with atomic writes.
+        # The PerTraceFileHandler manages per-trace file streams and formatters internally.
+        handler = PerTraceFileHandler(base_path=output_file)
+        target_handlers = [handler]
     else:
-        # Create default Mermaid handler
+        # Create default Mermaid handler (single-file mode)
         # This handler knows how to write the Mermaid header and format events
         mode = "w" if overwrite else "a"
         handler = MermaidFileHandler(output_file, mode=mode)

@@ -52,12 +52,37 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
             )
         self.host_name = host_name
         self.logger = get_flow_logger()
-        self._participant_stack: List[str] = []
+        # Per-run_id participant stacks to prevent concurrent chain executions
+        # from corrupting each other's participant attribution.
+        self._participant_stacks: Dict[Any, List[str]] = {}
 
-    def _get_current_source(self) -> str:
+    def _get_stack(self, run_id: Any) -> List[str]:
+        """Get the participant stack for a specific run_id."""
+        key = run_id if run_id is not None else "__default__"
+        if key not in self._participant_stacks:
+            self._participant_stacks[key] = []
+        return self._participant_stacks[key]
+
+    def _push(self, run_id: Any, name: str) -> None:
+        """Push a participant onto the stack for the given run_id."""
+        self._get_stack(run_id).append(name)
+
+    def _pop(self, run_id: Any) -> Optional[str]:
+        """Pop a participant from the stack for the given run_id."""
+        stack = self._get_stack(run_id)
+        if stack:
+            return stack.pop()
+        return None
+
+    def _stack_empty(self, run_id: Any) -> bool:
+        """Check if the stack for the given run_id is empty."""
+        return len(self._get_stack(run_id)) == 0
+
+    def _get_current_source(self, run_id: Any = None) -> str:
         """Get the current source participant from stack or context."""
-        if self._participant_stack:
-            return self._participant_stack[-1]
+        stack = self._get_stack(run_id)
+        if stack:
+            return stack[-1]
         return str(LogContext.get("current_participant", self.host_name))
 
     def on_chain_start(
@@ -77,7 +102,7 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
             or kwargs.get("name")
             or "Chain"
         )
-        source = self._get_current_source()
+        source = self._get_current_source(parent_run_id)
 
         event = FlowEvent(
             source=source,
@@ -90,7 +115,7 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         self.logger.info(
             f"{source} -> {target}: {event.action}", extra={"flow_event": event}
         )
-        self._participant_stack.append(target)
+        self._push(run_id, target)
 
     def on_chain_end(
         self,
@@ -101,11 +126,13 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Run when chain ends running."""
-        if not self._participant_stack:
+        if self._stack_empty(run_id):
             return
 
-        target = self._participant_stack.pop()
-        source = self._get_current_source()
+        target = self._pop(run_id)
+        if target is None:
+            return
+        source = self._get_current_source(parent_run_id)
 
         event = FlowEvent(
             source=target,
@@ -133,7 +160,7 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
     ) -> None:
         """Run when LLM starts running."""
         target = (serialized.get("name") if serialized else None) or "LLM"
-        source = self._get_current_source()
+        source = self._get_current_source(parent_run_id)
 
         event = FlowEvent(
             source=source,
@@ -146,7 +173,7 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         self.logger.info(
             f"{source} -> {target}: {event.action}", extra={"flow_event": event}
         )
-        self._participant_stack.append(target)
+        self._push(run_id, target)
 
     def on_chat_model_start(
         self,
@@ -161,7 +188,7 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
     ) -> None:
         """Run when Chat Model starts running."""
         target = (serialized.get("name") if serialized else None) or "ChatModel"
-        source = self._get_current_source()
+        source = self._get_current_source(parent_run_id)
 
         event = FlowEvent(
             source=source,
@@ -174,7 +201,7 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         self.logger.info(
             f"{source} -> {target}: {event.action}", extra={"flow_event": event}
         )
-        self._participant_stack.append(target)
+        self._push(run_id, target)
 
     def on_llm_end(
         self,
@@ -185,11 +212,13 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Run when LLM ends running."""
-        if not self._participant_stack:
+        if self._stack_empty(run_id):
             return
 
-        source = self._participant_stack.pop()
-        target = self._get_current_source()
+        source = self._pop(run_id)
+        if source is None:
+            return
+        target = self._get_current_source(parent_run_id)
 
         event = FlowEvent(
             source=source,
@@ -213,10 +242,12 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Run when LLM errors."""
-        if not self._participant_stack:
+        if self._stack_empty(run_id):
             return
-        target = self._participant_stack.pop()
-        source = self._get_current_source()
+        target = self._pop(run_id)
+        if target is None:
+            return
+        source = self._get_current_source(parent_run_id)
         event = FlowEvent(
             source=target,
             target=source,
@@ -244,7 +275,7 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
     ) -> None:
         """Run when Retriever starts running."""
         target = (serialized.get("name") if serialized else None) or "Retriever"
-        source = self._get_current_source()
+        source = self._get_current_source(parent_run_id)
 
         event = FlowEvent(
             source=source,
@@ -257,7 +288,7 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         self.logger.info(
             f"{source} -> {target}: {event.action}", extra={"flow_event": event}
         )
-        self._participant_stack.append(target)
+        self._push(run_id, target)
 
     def on_retriever_end(
         self,
@@ -268,11 +299,13 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> Any:
         """Run when Retriever ends running."""
-        if not self._participant_stack:
+        if self._stack_empty(run_id):
             return
 
-        target = self._participant_stack.pop()
-        source = self._get_current_source()
+        target = self._pop(run_id)
+        if target is None:
+            return
+        source = self._get_current_source(parent_run_id)
 
         event = FlowEvent(
             source=target,
@@ -300,7 +333,7 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
     ) -> None:
         """Run when tool starts running."""
         target = (serialized.get("name") if serialized else None) or "Tool"
-        source = self._get_current_source()
+        source = self._get_current_source(parent_run_id)
 
         event = FlowEvent(
             source=source,
@@ -313,7 +346,7 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         self.logger.info(
             f"{source} -> {target}: {event.action}", extra={"flow_event": event}
         )
-        self._participant_stack.append(target)
+        self._push(run_id, target)
 
     def on_tool_end(
         self,
@@ -324,11 +357,13 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Run when tool ends running."""
-        if not self._participant_stack:
+        if self._stack_empty(run_id):
             return
 
-        target = self._participant_stack.pop()
-        source = self._get_current_source()
+        target = self._pop(run_id)
+        if target is None:
+            return
+        source = self._get_current_source(parent_run_id)
 
         event = FlowEvent(
             source=target,
@@ -353,7 +388,7 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
     ) -> Any:
         """Run on agent action."""
         target = action.tool
-        source = self._get_current_source()
+        source = self._get_current_source(run_id)
 
         event = FlowEvent(
             source=source,
@@ -376,7 +411,7 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> Any:
         """Run on agent finish."""
-        source = self._get_current_source()
+        source = self._get_current_source(run_id)
         target = "User"  # Usually agents finish by returning to the user
 
         event = FlowEvent(
@@ -401,10 +436,12 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Run when chain errors."""
-        if not self._participant_stack:
+        if self._stack_empty(run_id):
             return
-        target = self._participant_stack.pop()
-        source = self._get_current_source()
+        target = self._pop(run_id)
+        if target is None:
+            return
+        source = self._get_current_source(parent_run_id)
         event = FlowEvent(
             source=target,
             target=source,
@@ -428,10 +465,12 @@ class MermaidTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Run when tool errors."""
-        if not self._participant_stack:
+        if self._stack_empty(run_id):
             return
-        target = self._participant_stack.pop()
-        source = self._get_current_source()
+        target = self._pop(run_id)
+        if target is None:
+            return
+        source = self._get_current_source(parent_run_id)
         event = FlowEvent(
             source=target,
             target=source,

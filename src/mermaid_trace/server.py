@@ -8,8 +8,9 @@ It monitors .mmd files for changes and instantly pushes updates to the browser f
 import asyncio
 import os
 import json
+import time
 from pathlib import Path
-from typing import AsyncGenerator, Set, Any
+from typing import AsyncGenerator, Dict, Optional, Set, Any
 
 # Attempt to import server-related dependencies (FastAPI, Uvicorn).
 # The try-except block ensures mermaid-trace can still be imported even if the
@@ -114,6 +115,13 @@ class ConnectionManager:
 
 # Global instance of the connection manager
 manager = ConnectionManager()
+
+
+@app.on_event("startup")
+async def _capture_event_loop() -> None:
+    """Capture the running event loop so the Watchdog thread can schedule on it."""
+    global _main_loop
+    _main_loop = asyncio.get_running_loop()
 
 # Enhanced UI HTML Template
 # Contains:
@@ -427,6 +435,10 @@ HTML_TEMPLATE = """
 # Defaults to current directory
 watch_dir: Path = Path(".")
 
+# Reference to the running asyncio event loop (set during server startup).
+# Used by the Watchdog thread to schedule broadcasts on the correct loop.
+_main_loop: Optional[asyncio.AbstractEventLoop] = None
+
 
 @app.get("/", response_class=HTMLResponse)
 async def get_index() -> str:
@@ -560,8 +572,40 @@ def run_server(target: str, port: int = 8000, open_browser: bool = True) -> None
             watch_scope = str(target_path)
             is_single_file = False
 
+        # Debounce: prevent rapid-fire broadcasts during active file writes.
+        # Tracks the last broadcast timestamp per filename.
+        _last_broadcast: Dict[str, float] = {}
+        _DEBOUNCE_INTERVAL = 0.5  # seconds
+
         class Handler(FileSystemEventHandler):
-            """File System Event Handler"""
+            """File System Event Handler with debounce and thread-safe broadcast."""
+
+            def _debounced_broadcast(self, data: dict[str, Any], key: str) -> None:
+                """
+                Broadcast a message to SSE clients with debouncing.
+
+                Uses the main uvicorn event loop (captured at startup) to
+                schedule the coroutine thread-safely from the Watchdog thread.
+
+                Args:
+                    data: The message to broadcast.
+                    key: Debounce key (usually the filename).
+                """
+                now = time.time()
+                last = _last_broadcast.get(key, 0)
+                if now - last < _DEBOUNCE_INTERVAL:
+                    return
+                _last_broadcast[key] = now
+
+                loop = _main_loop
+                if loop is None or loop.is_closed():
+                    return
+                try:
+                    asyncio.run_coroutine_threadsafe(
+                        manager.broadcast(data), loop
+                    )
+                except Exception as e:
+                    print(f"Error broadcasting update: {e}")
 
             def on_modified(self, event: Any) -> None:
                 if event.is_directory:
@@ -578,28 +622,22 @@ def run_server(target: str, port: int = 8000, open_browser: bool = True) -> None
                     # Directory mode: only care about .mmd files
                     return
 
-                # Broadcast file update event
-                # Note: This runs in a separate thread managed by Watchdog.
-                # 'asyncio.run' creates a NEW event loop for this call.
-                # Ideally, we should thread-safe communicate with the main loop,
-                # but for simple broadcasting to independent queues, this may work
-                # if the queues are not loop-bound or if we accept the risk.
-                # A more robust solution would use `call_soon_threadsafe`.
-                try:
-                    asyncio.run(
-                        manager.broadcast({"type": "update", "filename": filename})
-                    )
-                except Exception as e:
-                    print(f"Error broadcasting update: {e}")
+                # Ignore .tmp files (atomic write in-progress)
+                if filename.endswith(".tmp"):
+                    return
+
+                # Broadcast file update event (thread-safe + debounced)
+                self._debounced_broadcast(
+                    {"type": "update", "filename": filename}, filename
+                )
 
             def on_created(self, event: Any) -> None:
                 # Handle new file creation
                 if not event.is_directory and event.src_path.endswith(".mmd"):
                     if not is_single_file:  # Refresh list only in directory mode
-                        try:
-                            asyncio.run(manager.broadcast({"type": "refresh_list"}))
-                        except Exception as e:
-                            print(f"Error broadcasting refresh: {e}")
+                        self._debounced_broadcast(
+                            {"type": "refresh_list"}, "__refresh_list__"
+                        )
 
         # Configure and start observer
         observer = Observer()

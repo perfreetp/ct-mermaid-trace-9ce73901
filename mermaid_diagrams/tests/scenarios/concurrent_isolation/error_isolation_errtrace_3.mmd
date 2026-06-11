@@ -1,0 +1,7 @@
+sequenceDiagram
+    title Log Flow
+    autonumber
+
+User_3->>test_concurrent_isolation: Risky Operation(True)
+test_concurrent_isolation--xUser_3: Error: Operation failed intentionally
+note right of User_3: Traceback (most recent call last):<br/>  File #34;C:\cc_qwen\code\l1-005\l1-005-qwen\src\mermaid_trace\core\decorators.py#34;, line 743, in async_wrapper<br/>    result = await func(*args, **kwargs)<br/>             ^^^^^^^^^^^^^^^^^^^^^^^^^^^<br/>  File #34;C:\cc_qwen\code\l1-005\l1-005-qwen\tests\scenarios\test_concurrent...

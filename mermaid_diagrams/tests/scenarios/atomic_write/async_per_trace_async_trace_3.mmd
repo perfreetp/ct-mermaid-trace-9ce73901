@@ -1,0 +1,6 @@
+sequenceDiagram
+    title Log Flow
+    autonumber
+
+Client_3->>test_atomic_write: Async Work('work_3')
+test_atomic_write-->>Client_3: Return: 'result_work_3'
